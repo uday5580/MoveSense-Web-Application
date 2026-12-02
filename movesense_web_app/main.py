@@ -22,7 +22,7 @@ from backend import (
     MotionSample,
     SensorError,
     clear_sessions,
-    format_pace,
+    compute_speed_kmh,
     get_profile,
     list_sessions,
     summarize_sessions,
@@ -167,14 +167,20 @@ def format_time(seconds: int) -> str:
     return f"{seconds // 60:02}:{seconds % 60:02}"
 
 
-def session_pace_text(session: dict[str, Any]) -> str:
-    pace_sec = float(session.get("avg_pace_sec") or 0)
-    if pace_sec <= 0:
-        eff_sec = int(session.get("active_seconds") or 0) or int(session.get("seconds") or 0)
-        dist = float(session.get("distance") or 0)
-        if dist >= 0.0005 and eff_sec > 0:
-            pace_sec = round(eff_sec / dist)
-    return format_pace(pace_sec)
+def session_speed_kmh(session: dict[str, Any]) -> float | None:
+    active_seconds = int(session.get("active_seconds") or 0) or int(session.get("seconds") or 0)
+    distance_km = float(session.get("distance") or 0)
+    speed_kmh = compute_speed_kmh(active_seconds, distance_km)
+    return speed_kmh or None
+
+
+def session_speed_text(session: dict[str, Any]) -> str:
+    speed_kmh = session_speed_kmh(session)
+    return f"{speed_kmh:.1f} km/h" if speed_kmh is not None else "—"
+
+
+def device_activity_text(activity: str) -> str:
+    return "Waiting for movement" if activity in {"Idle", "Monitoring"} else activity
 
 
 def session_cadence_text(session: dict[str, Any]) -> str:
@@ -370,7 +376,7 @@ def build_recent_rows(container: Any) -> int:
                 with ui.row().classes("gap-2"):
                     for label, value in (
                         ("Distance", f"{float(session['distance']):.2f} km"),
-                        ("Pace", session_pace_text(session)),
+                        ("Speed", session_speed_text(session)),
                         ("Time", format_time(int(session["seconds"]))),
                         ("Steps", f"{int(session['steps']):,}"),
                     ):
@@ -417,10 +423,10 @@ def render_dashboard() -> None:
             "GPS route & adaptive stride",
             "place",
         )
-        page_refs["pace"] = metric_card(
-            "Average pace",
-            metrics["pace"],
-            f"Avg speed {metrics['avg_speed_kmh']:.1f} km/h" if metrics["avg_speed_kmh"] > 0 else "Across moving sessions",
+        page_refs["speed"] = metric_card(
+            "Average speed",
+            f"{metrics['avg_speed_kmh']:.1f} km/h" if metrics["avg_speed_kmh"] > 0 else "—",
+            "Across moving sessions",
             "speed",
         )
         page_refs["steps"] = metric_card(
@@ -484,8 +490,11 @@ def render_monitor() -> None:
         page_refs["live_distance"] = metric_card(
             "Distance", f"{snapshot['distance']:.3f} km", f"Source: {snapshot['distance_source'].upper()}", "place"
         )
-        page_refs["live_pace"] = metric_card(
-            "Current pace", snapshot["pace"], f"{snapshot['speed_kmh']:.1f} km/h", "speed"
+        page_refs["live_speed"] = metric_card(
+            "Current speed",
+            f"{snapshot['speed_kmh']:.1f} km/h",
+            "GPS or stride estimate",
+            "speed",
         )
         page_refs["live_cadence"] = metric_card(
             "Cadence", f"{snapshot['cadence']:.0f} spm", "Steps per minute", "av_timer"
@@ -539,7 +548,7 @@ def render_monitor() -> None:
                     ("GAMMA", "gamma"),
                 ):
                     page_refs[f"axis_{key}"] = sensor_value(axis, snapshot["latest"][key])
-            page_refs["activity"] = ui.label(snapshot["activity"]).classes(
+            page_refs["activity"] = ui.label(device_activity_text(snapshot["activity"])).classes(
                 "text-3xl font-semibold mt-5"
             )
             page_refs["confidence"] = ui.label("Waiting for sensor input").classes(
@@ -590,8 +599,11 @@ def render_recognition() -> None:
         page_refs["steps"] = metric_card(
             "Step count", str(snapshot["steps"]), "Adaptive pedometer", "directions_walk"
         )
-        page_refs["live_pace"] = metric_card(
-            "Pace", snapshot["pace"], f"Speed {snapshot['speed_kmh']:.1f} km/h", "speed"
+        page_refs["live_speed"] = metric_card(
+            "Current speed",
+            f"{snapshot['speed_kmh']:.1f} km/h",
+            "GPS or stride estimate",
+            "speed",
         )
         page_refs["duration"] = metric_card(
             "Session duration", format_time(snapshot["seconds"]), "Current session", "schedule"
@@ -665,7 +677,7 @@ def _update_map_layers(force_fit: bool = False) -> None:
         "activity": "Live tracking",
         "distance": "0.000 km",
         "duration": "00:00",
-        "pace": "—",
+        "speed": "—",
         "steps": "0",
         "cadence": "—",
         "points": "0 pts",
@@ -685,7 +697,7 @@ def _update_map_layers(force_fit: bool = False) -> None:
                 "activity": live["activity"],
                 "distance": f"{live['distance']:.3f} km",
                 "duration": format_time(int(live["seconds"])),
-                "pace": live["pace"],
+                "speed": f"{live['speed_kmh']:.1f} km/h",
                 "steps": f"{int(live['steps']):,}",
                 "cadence": f"{live['cadence']:.0f} spm" if live["cadence"] > 0 else "—",
                 "points": f"{len(pts)} pts",
@@ -701,7 +713,7 @@ def _update_map_layers(force_fit: bool = False) -> None:
                 "activity": "Live GPS",
                 "distance": "0.000 km",
                 "duration": "00:00",
-                "pace": speed_txt,
+                "speed": speed_txt,
                 "steps": "0",
                 "cadence": "—",
                 "points": "Live pin" if live_loc else "0 pts",
@@ -713,13 +725,20 @@ def _update_map_layers(force_fit: bool = False) -> None:
             routes_to_draw.append((s["route"], _route_color(s["activity"]), s["activity"]))
         total_dist = sum(float(s["distance"]) for s in all_routed)
         total_sec = sum(int(s["seconds"]) for s in all_routed)
+        total_active_sec = sum(
+            int(s.get("active_seconds") or 0) or int(s["seconds"]) for s in all_routed
+        )
         total_steps = sum(int(s["steps"]) for s in all_routed)
         total_pts = sum(len(s["route"]) for s in all_routed)
         meta = {
             "activity": f"{len(all_routed)} routes",
             "distance": f"{total_dist:.2f} km",
             "duration": format_time(total_sec),
-            "pace": format_pace(round(total_sec / total_dist)) if total_dist >= 0.0005 else "—",
+            "speed": (
+                f"{total_dist / (total_active_sec / 3600.0):.1f} km/h"
+                if total_dist >= 0.0005 and total_active_sec > 0
+                else "—"
+            ),
             "steps": f"{total_steps:,}",
             "cadence": "—",
             "points": f"{total_pts} pts",
@@ -733,7 +752,7 @@ def _update_map_layers(force_fit: bool = False) -> None:
             "activity": s["activity"],
             "distance": f"{float(s['distance']):.3f} km",
             "duration": format_time(int(s["seconds"])),
-            "pace": session_pace_text(s),
+            "speed": session_speed_text(s),
             "steps": f"{int(s['steps']):,}",
             "cadence": session_cadence_text(s),
             "points": f"{len(pts)} pts",
@@ -858,13 +877,10 @@ def _update_map_layers(force_fit: bool = False) -> None:
 
 
 async def _start_live_map_gps() -> None:
-    try:
-        await ui.run_javascript(
-            "if (window.MoveSenseSensors) { window.MoveSenseSensors.startLiveMapWatch(); }",
-            timeout=2.0,
-        )
-    except Exception:
-        pass
+    await ui.run_javascript(
+        "if (window.MoveSenseSensors) { window.MoveSenseSensors.startLiveMapWatch(); }",
+        timeout=2.0,
+    )
 
 
 async def locate_me_on_map() -> None:
@@ -873,11 +889,14 @@ async def locate_me_on_map() -> None:
         return
     await _start_live_map_gps()
     pos = await ui.run_javascript(
-        "return window.MoveSenseSensors ? await window.MoveSenseSensors.getCurrentPosition(4500) : null;",
-        timeout=6.0,
+        "return window.MoveSenseSensors ? await window.MoveSenseSensors.getCurrentPosition(15000) : null;",
+        timeout=18.0,
     )
     if not pos:
-        ui.notify("Could not access browser location. Allow location permission or try demo mode.", type="warning")
+        ui.notify(
+            "Could not access location. Allow browser location permission and use HTTPS, or try demo mode.",
+            type="warning",
+        )
         return
     lat, lon = float(pos["lat"]), float(pos["lon"])
     tracker.update_live_location(
@@ -946,7 +965,7 @@ def render_maps() -> None:
             for key, label in (
                 ("activity", "Activity"),
                 ("distance", "Route distance"),
-                ("pace", "Pace / Speed"),
+                ("speed", "Speed (km/h)"),
                 ("steps", "Steps & cadence"),
             ):
                 with ui.column().classes("ms-metric"):
@@ -980,7 +999,6 @@ def render_maps() -> None:
             leaflet_map = ui.leaflet(center=initial_center, zoom=16 if live_loc else 14).style(
                 "height:460px;width:100%"
             )
-            leaflet_map.on("init", lambda _: asyncio.create_task(_start_live_map_gps()))
             page_refs["leaflet_map"] = leaflet_map
 
         ui.label(
@@ -988,6 +1006,7 @@ def render_maps() -> None:
         ).classes("text-[11px] ms-muted mt-2")
 
     _update_map_layers(force_fit=True)
+    ui.timer(0.5, _start_live_map_gps, once=True)
 
 
 def render_analytics() -> None:
@@ -997,7 +1016,7 @@ def render_analytics() -> None:
 
     ui.label("YOUR MOVEMENT PATTERNS").classes("ms-eyebrow")
     ui.label("Mobility analytics").classes("ms-title")
-    ui.label("Pace, cadence, gait efficiency, and activity intensity insights.").classes(
+    ui.label("Speed, cadence, gait efficiency, and activity intensity insights.").classes(
         "ms-subtitle mb-4"
     )
 
@@ -1009,9 +1028,9 @@ def render_analytics() -> None:
             "place",
         )
         metric_card(
-            "Average pace",
-            metrics["pace"],
-            f"Walk: {metrics['walking_pace']} · Run: {metrics['running_pace']}",
+            "Average speed",
+            f"{metrics['avg_speed_kmh']:.1f} km/h" if metrics["avg_speed_kmh"] > 0 else "—",
+            "Across moving sessions",
             "speed",
         )
         metric_card(
@@ -1033,13 +1052,16 @@ def render_analytics() -> None:
     ]
     steps_data = [int(s["steps"]) for s in recent_sessions]
     dist_data = [round(float(s["distance"]), 3) for s in recent_sessions]
-    pace_min_data = []
+    speed_data = []
     cadence_data = []
     for s in recent_sessions:
         eff_sec = int(s.get("active_seconds") or 0) or int(s["seconds"])
         d_km = float(s["distance"])
-        p_sec = float(s.get("avg_pace_sec") or 0) or (eff_sec / d_km if d_km >= 0.0005 else 0)
-        pace_min_data.append(round(p_sec / 60.0, 2) if 0 < p_sec <= 3600 else None)
+        speed_data.append(
+            round(d_km / (eff_sec / 3600.0), 2)
+            if eff_sec > 0 and d_km >= 0.0005
+            else None
+        )
         cad = float(s.get("avg_cadence") or 0) or (
             round(int(s["steps"]) / (eff_sec / 60.0), 1) if eff_sec > 0 and int(s["steps"]) > 0 else 0
         )
@@ -1096,7 +1118,7 @@ def render_analytics() -> None:
             ).style("height:260px;width:100%")
 
         with ui.card().classes("ms-panel"):
-            ui.label("Pace & cadence trend").classes("ms-heading")
+            ui.label("Speed & cadence trend").classes("ms-heading")
             ui.echart(
                 {
                     "backgroundColor": "transparent",
@@ -1111,7 +1133,7 @@ def render_analytics() -> None:
                     "yAxis": [
                         {
                             "type": "value",
-                            "name": "min/km",
+                            "name": "km/h",
                             "nameTextStyle": {"color": "#a3a2b5", "fontSize": 9},
                             "axisLabel": {"color": "#a3a2b5", "fontSize": 9},
                             "splitLine": {"lineStyle": {"color": "#292838"}},
@@ -1127,10 +1149,10 @@ def render_analytics() -> None:
                     "series": [
                         {
                             "type": "line",
-                            "name": "Pace (min/km)",
+                            "name": "Speed (km/h)",
                             "connectNulls": True,
                             "smooth": 0.2,
-                            "data": pace_min_data,
+                            "data": speed_data,
                             "lineStyle": {"color": "#bd69f4", "width": 2},
                             "itemStyle": {"color": "#bd69f4"},
                         },
@@ -1155,8 +1177,8 @@ def render_analytics() -> None:
                 ("Mobility score", f"{metrics['mobility_score']} / 100"),
                 ("Total steps", f"{metrics['steps']:,}"),
                 ("Average stride (auto)", f"{metrics['avg_stride_m']:.2f} m" if metrics["avg_stride_m"] > 0 else "—"),
-                ("Walking sessions & pace", f"{metrics['walking_count']} ({metrics['walking_pace']})"),
-                ("Running sessions & pace", f"{metrics['running_count']} ({metrics['running_pace']})"),
+                ("Walking sessions", str(metrics["walking_count"])),
+                ("Running sessions", str(metrics["running_count"])),
                 ("Total recorded time", f"{metrics['seconds'] // 60}m {metrics['seconds'] % 60:02d}s"),
                 ("Active moving ratio", f"{metrics['active_ratio']:.1f}%"),
                 ("Estimated calories", f"{metrics['calories']:.1f} kcal"),
@@ -1167,13 +1189,13 @@ def render_analytics() -> None:
 
             # Actionable insight text
             if metrics["steps"] == 0:
-                insight = "Start a live sensor walk or try demo data to build your gait and pace profile."
+                insight = "Start a live sensor walk or try demo data to build your gait and speed profile."
             elif metrics["avg_cadence"] >= 115:
-                insight = f"Brisk cadence ({metrics['avg_cadence']:.0f} spm) with {metrics['pace']} average pace — strong aerobic movement."
+                insight = f"Brisk cadence ({metrics['avg_cadence']:.0f} spm) with an average speed of {metrics['avg_speed_kmh']:.1f} km/h — strong aerobic movement."
             elif metrics["avg_cadence"] >= 85:
-                insight = f"Steady walking rhythm ({metrics['avg_cadence']:.0f} spm) averaging {metrics['pace']} across {metrics['distance']:.2f} km."
+                insight = f"Steady walking rhythm ({metrics['avg_cadence']:.0f} spm) averaging {metrics['avg_speed_kmh']:.1f} km/h across {metrics['distance']:.2f} km."
             else:
-                insight = f"Light movement recorded ({metrics['steps']:,} steps). Longer continuous walks improve cadence and pace stability."
+                insight = f"Light movement recorded ({metrics['steps']:,} steps). Longer continuous walks improve cadence and speed stability."
             ui.label(insight).classes("ms-badge mt-3")
 
         with ui.card().classes("ms-panel"):
@@ -1185,7 +1207,7 @@ def render_history() -> None:
     ui.label("YOUR ACTIVITY HISTORY").classes("ms-eyebrow")
     ui.label("Session records").classes("ms-title")
     with ui.row().classes("w-full justify-between items-center my-3"):
-        ui.label("Sessions, pace metrics, and GPS routes are stored locally in SQLite.").classes("ms-subtitle")
+        ui.label("Sessions, speed metrics, and GPS routes are stored locally in SQLite.").classes("ms-subtitle")
         ui.button("Export CSV", icon="download", on_click=export_csv).props("outline").classes(
             "rounded-full"
         )
@@ -1200,7 +1222,7 @@ def render_history() -> None:
                 .strftime("%b %d, %Y %H:%M"),
                 "duration": format_time(int(session["seconds"])),
                 "distance": f"{float(session['distance']):.3f} km",
-                "pace": session_pace_text(session),
+                "speed": session_speed_text(session),
                 "cadence": session_cadence_text(session),
                 "route_label": f"GPS ({len(pts)} pts)" if pts else "—",
             }
@@ -1212,7 +1234,7 @@ def render_history() -> None:
             {"name": "duration", "label": "DURATION", "field": "duration", "align": "left"},
             {"name": "steps", "label": "STEPS", "field": "steps", "align": "left"},
             {"name": "distance", "label": "DISTANCE", "field": "distance", "align": "left"},
-            {"name": "pace", "label": "AVG PACE", "field": "pace", "align": "left"},
+            {"name": "speed", "label": "AVG SPEED", "field": "speed", "align": "left"},
             {"name": "cadence", "label": "CADENCE", "field": "cadence", "align": "left"},
             {"name": "route_label", "label": "ROUTE", "field": "route_label", "align": "left"},
         ],
@@ -1435,7 +1457,7 @@ async def start_demo() -> None:
         if session is not None:
             if session.get("id"):
                 selected_map_target["value"] = f"session:{session['id']}"
-            ui.notify("Demo walk saved with route map & pace.", type="positive")
+            ui.notify("Demo walk saved with route map & speed.", type="positive")
         refresh_visible_data()
 
 
@@ -1455,7 +1477,7 @@ def export_csv() -> None:
             "Active seconds",
             "Steps",
             "Distance km",
-            "Avg pace",
+            "Avg speed km/h",
             "Avg cadence spm",
             "Calories kcal",
             "Distance source",
@@ -1472,7 +1494,7 @@ def export_csv() -> None:
                 session.get("active_seconds", 0),
                 session["steps"],
                 session["distance"],
-                session_pace_text(session),
+                session_speed_kmh(session) or "",
                 session.get("avg_cadence", 0),
                 session.get("calories", 0),
                 session.get("distance_source", "stride"),
@@ -1491,7 +1513,7 @@ def refresh_dashboard() -> None:
         ("activities", str(metrics["activities"])),
         ("steps", f"{metrics['steps']:,}"),
         ("distance", f"{metrics['distance']:.2f} km"),
-        ("pace", metrics["pace"]),
+        ("speed", f"{metrics['avg_speed_kmh']:.1f} km/h" if metrics["avg_speed_kmh"] > 0 else "—"),
     ):
         element = page_refs.get(key)
         if element is not None:
@@ -1541,13 +1563,13 @@ def refresh_monitor() -> None:
             label.set_text(f"{snapshot['latest'][axis]:.2f}")
     activity = refs.get("activity")
     if activity is not None:
-        activity.set_text(snapshot["activity"])
+        activity.set_text(device_activity_text(snapshot["activity"]))
     confidence = refs.get("confidence")
     if confidence is not None:
         intensity = _intensity_label(snapshot)
         confidence.set_text(
             snapshot["last_error"]
-            or f"Intensity: {intensity} · {snapshot['cadence']:.0f} spm · {snapshot['pace']}"
+            or f"Intensity: {intensity} · {snapshot['cadence']:.0f} spm · {snapshot['speed_kmh']:.1f} km/h"
         )
     error_label = refs.get("sensor_error")
     if error_label is not None:
@@ -1555,7 +1577,7 @@ def refresh_monitor() -> None:
     for key, value in (
         ("steps", str(snapshot["steps"])),
         ("live_distance", f"{snapshot['distance']:.3f} km"),
-        ("live_pace", snapshot["pace"]),
+        ("live_speed", f"{snapshot['speed_kmh']:.1f} km/h"),
         ("live_cadence", f"{snapshot['cadence']:.0f} spm"),
         ("duration", format_time(snapshot["seconds"])),
         ("magnitude", f"{snapshot['magnitude']:.2f}"),

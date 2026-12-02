@@ -65,7 +65,7 @@ class SessionTrackerTests(unittest.TestCase):
         self.assertNotEqual(summary["pace"], "—")
         self.assertGreater(summary["avg_cadence"], 0)
 
-    def test_average_pace_ignores_idle_zero_distance_sessions(self) -> None:
+    def test_average_speed_ignores_idle_zero_distance_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             data_dir = Path(temp_dir)
             with patch.multiple(
@@ -101,9 +101,12 @@ class SessionTrackerTests(unittest.TestCase):
                 )
                 summary = backend.summarize_sessions()
 
-        self.assertEqual(summary["pace"], "10:00 min/km")
-        self.assertEqual(summary["walking_pace"], "10:00 min/km")
         self.assertEqual(summary["avg_speed_kmh"], 6.0)
+
+    def test_speed_conversion_returns_zero_without_movement(self) -> None:
+        self.assertEqual(backend.compute_speed_kmh(600, 1.0), 6.0)
+        self.assertEqual(backend.compute_speed_kmh(600, 0), 0.0)
+        self.assertEqual(backend.compute_speed_kmh(0, 1.0), 0.0)
 
     def test_sample_is_rejected_when_session_is_stopped(self) -> None:
         tracker = SessionTracker()

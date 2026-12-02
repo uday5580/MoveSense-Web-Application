@@ -32,7 +32,7 @@
     try {
       await post('/api/sensor/gps-status', { message });
     } catch (err) {
-      console.debug('GPS status update failed:', err);
+      console.error('GPS status update failed:', err);
     }
   }
 
@@ -72,16 +72,18 @@
       accuracy: Number.isFinite(coords.accuracy) ? coords.accuracy : null,
       speed: Number.isFinite(coords.speed) && coords.speed >= 0 ? coords.speed : null,
       timestamp: performance.now() / 1000,
-    }).catch(() => {});
+    }).catch(error => {
+      void reportGpsStatus(`GPS location update failed: ${error.message}`);
+    });
   }
 
   function onLocationError(error) {
     if (!error) return;
     const msg = error.code === 1
-      ? 'GPS permission denied (step tracking active)'
+      ? 'GPS permission denied'
       : error.code === 2
-        ? 'GPS signal unavailable (step tracking active)'
-        : 'GPS timeout (step tracking active)';
+        ? 'GPS signal unavailable'
+        : 'GPS timeout';
     void reportGpsStatus(msg);
   }
 
@@ -107,12 +109,13 @@
         timeout: 10000,
       });
     } catch (err) {
-      void reportGpsStatus('GPS unavailable');
+      void reportGpsStatus(`GPS unavailable: ${err.message}`);
     }
   }
 
   async function getCurrentPosition(timeoutMs = 3000) {
     if (!('geolocation' in navigator)) {
+      void reportGpsStatus('GPS unsupported in this browser');
       return null;
     }
     return new Promise(resolve => {
@@ -120,6 +123,7 @@
       const timer = window.setTimeout(() => {
         if (!settled) {
           settled = true;
+          void reportGpsStatus('GPS timeout');
           resolve(null);
         }
       }, timeoutMs);
@@ -134,10 +138,11 @@
             accuracy: pos.coords.accuracy,
           });
         },
-        () => {
+        error => {
           if (settled) return;
           settled = true;
           window.clearTimeout(timer);
+          onLocationError(error);
           resolve(null);
         },
         { enableHighAccuracy: true, maximumAge: 5000, timeout: timeoutMs },
@@ -204,14 +209,22 @@
             accuracy: Number.isFinite(coords.accuracy) ? coords.accuracy : null,
             speed: Number.isFinite(coords.speed) && coords.speed >= 0 ? coords.speed : null,
             timestamp: performance.now() / 1000,
-          }).catch(() => {});
+          }).catch(error => {
+            void reportGpsStatus(`Live location update failed: ${error.message}`);
+          });
         },
-        onLocationError,
+        error => {
+          if (liveMapWatchId !== null) {
+            navigator.geolocation.clearWatch(liveMapWatchId);
+            liveMapWatchId = null;
+          }
+          onLocationError(error);
+        },
         { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 },
       );
       return true;
     } catch (err) {
-      void reportGpsStatus('GPS unavailable');
+      void reportGpsStatus(`GPS unavailable: ${err.message}`);
       return false;
     }
   }

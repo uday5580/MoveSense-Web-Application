@@ -231,6 +231,13 @@ def compute_pace_seconds(seconds: float, distance_km: float) -> int:
     return max(1, round(seconds / distance_km))
 
 
+def compute_speed_kmh(seconds: float, distance_km: float) -> float:
+    """Return average speed in km/h when measurable movement occurred."""
+    if distance_km < 0.0005 or seconds <= 0:
+        return 0.0
+    return distance_km / (seconds / 3600.0)
+
+
 def compute_stride_meters(height_cm: float, cadence_spm: float, amplitude: float) -> float:
     """Biomechanical stride estimate from height, cadence, and acceleration amplitude."""
     height_m = max(1.0, min(2.3, height_cm / 100.0))
@@ -321,7 +328,7 @@ def summarize_sessions(live_snapshot: dict[str, Any] | None = None) -> dict[str,
     avg_pace_sec = compute_pace_seconds(moving_seconds, moving_distance)
     walking_pace_sec = compute_pace_seconds(walking_seconds, walking_distance)
     running_pace_sec = compute_pace_seconds(running_seconds, running_distance)
-    avg_speed_kmh = round(moving_distance / (moving_seconds / 3600.0), 2) if moving_seconds > 0 and moving_distance > 0 else 0.0
+    avg_speed_kmh = round(compute_speed_kmh(moving_seconds, moving_distance), 2)
     avg_cadence = round(sum(cadences) / len(cadences), 1) if cadences else 0.0
     avg_stride_m = round((distance * 1000.0) / steps, 2) if steps > 0 and distance > 0 else 0.0
     active_ratio = round(min(100.0, (moving_seconds / seconds) * 100.0), 1) if seconds > 0 else 0.0

@@ -41,7 +41,7 @@ If port 8000 is already in use, run `$env:MOVESENSE_PORT = 8001` before
 The server binds to loopback by default. For phone sensor access, deploy it
 behind HTTPS; do not expose this unauthenticated prototype directly to a
 network. Browser permission and sensor support vary by device. Sensor-derived
-steps, distance, pace, and activity labels are estimates, not medical
+steps, distance, speed, and activity labels are estimates, not medical
 measurements.
 
 ## Deploy to Render
@@ -55,6 +55,7 @@ for reliable smartphone motion-sensor access.
 2. In Render, choose **New > Blueprint** and select the repository.
 3. Render will create the `movesense-web` service on the free web-service tier.
 4. Open the Render HTTPS URL and test the dashboard with the demo mode first.
+   For live GPS, open Maps and allow location access when prompted by your browser.
 
 The deployed service is intentionally public and unauthenticated. Do not store
 private or sensitive movement data on this deployment. The free tier does not
